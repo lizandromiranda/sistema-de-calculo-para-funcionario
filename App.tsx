@@ -4,7 +4,7 @@ import Header from './components/Header';
 import EmployeeList from './components/EmployeeList';
 import Payslip from './components/Payslip';
 import EmployeeForm from './components/EmployeeForm';
-import { generatePayslip, generateThirteenthFirstInstallment, generateThirteenthSecondInstallment, generateVacationPayslip } from './services/payrollService';
+import { generatePayslip, generateThirteenthFirstInstallment, generateThirteenthSecondInstallment, generateVacationPayslip, generateRescissionPayslip } from './services/payrollService';
 import TimesheetView from './components/TimesheetView';
 import Button from './components/ui/Button';
 import ConfirmationModal from './components/ConfirmationModal';
@@ -15,6 +15,7 @@ import Dashboard from './components/Dashboard';
 import { calculateVacationStatus } from './utils/dateUtils';
 import SettingsModal from './components/SettingsModal';
 import BulkPayslipView from './components/BulkPayslipView';
+import RescissionView from './components/RescissionView';
 
 const initialEmployees: Employee[] = [];
 
@@ -44,7 +45,7 @@ export default function App() {
   const [selectedEmployee, setSelectedEmployee] = useState<EmployeeWithStatus | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
-  const [activeTab, setActiveTab] = useState<'payslip' | 'timesheet'>('payslip');
+  const [activeTab, setActiveTab] = useState<'payslip' | 'timesheet' | 'rescission'>('payslip');
   const [activePayslipView, setActivePayslipView] = useState<PayslipView>('monthly');
   
   const { toasts, showToast, removeToast } = useToast();
@@ -123,6 +124,7 @@ export default function App() {
 
   const handleSelectEmployee = (employee: EmployeeWithStatus) => {
     setSelectedEmployee(employee);
+    setActiveTab('payslip');
     setActivePayslipView('monthly');
     setViewingMonthYear(systemCurrentMonthYear); 
   };
@@ -306,7 +308,7 @@ export default function App() {
     showToast('Configurações salvas com sucesso!', 'success');
   };
 
-  const TabButton: React.FC<{tab: 'payslip' | 'timesheet', label: string}> = ({ tab, label }) => (
+  const TabButton: React.FC<{tab: 'payslip' | 'timesheet' | 'rescission', label: string}> = ({ tab, label }) => (
       <button
           onClick={() => setActiveTab(tab)}
           className={`px-4 py-3 text-sm font-medium transition-colors border-b-2 ${
@@ -355,6 +357,7 @@ export default function App() {
                      <nav className="flex space-x-2" aria-label="Tabs">
                          <TabButton tab="payslip" label="Contracheque" />
                          <TabButton tab="timesheet" label="Folha de Ponto" />
+                         <TabButton tab="rescission" label="Rescisão" />
                      </nav>
                   </div>
                   <div className="mt-6">
@@ -371,6 +374,13 @@ export default function App() {
                               onSave={handleSaveTimesheet}
                               onMonthChange={handleMonthChange}
                           />
+                      )}
+                      {activeTab === 'rescission' && (
+                        <RescissionView 
+                          employee={selectedEmployee} 
+                          companySettings={companySettings} 
+                          generateRescissionPayslip={generateRescissionPayslip}
+                        />
                       )}
                   </div>
               </div>

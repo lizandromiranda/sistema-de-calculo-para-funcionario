@@ -109,3 +109,12 @@ export interface CompanySettings {
   name: string;
   logoSvg: string;
 }
+
+export interface RescissionDetails {
+    motivo: 'pedido_demissao' | 'dispensa_sem_justa_causa' | 'dispensa_com_justa_causa' | 'termino_contrato_experiencia' | 'acordo_comum';
+    dataRescisao: string; // YYYY-MM-DD
+    diasTrabalhadosMes: number;
+    avisoPrevio: 'trabalhado' | 'indenizado' | 'dispensado' | 'nao_cumprido_empregado';
+    feriasVencidasNaoGozadas: boolean;
+    saldoFgts: number;
+}
