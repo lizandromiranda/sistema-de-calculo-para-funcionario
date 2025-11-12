@@ -1,0 +1,5 @@
+{
+  "name": "Copy of Sistema de Folha de Ponto e Contracheque",
+  "description": "Uma aplicação completa para gestão de funcionários, folha de ponto e contracheques, seguindo a legislação trabalhista brasileira, com foco especial no cálculo de adicionais por tempo de serviço como o quinquênio.",
+  "requestFramePermissions": []
+}
