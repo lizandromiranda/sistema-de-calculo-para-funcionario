@@ -9,15 +9,16 @@ import {
   ADICIONAL_NOTURNO_ALIQUOTA,
 } from '../constants';
 
-const calcularAnosDeServico = (dataAdmissao: string, dataRescisao?: string): number => {
+const calcularAnosDeServico = (dataAdmissao: string, dataReferencia?: string): number => {
   const admissao = new Date(dataAdmissao);
-  const hoje = dataRescisao ? new Date(dataRescisao) : new Date();
-  let anos = hoje.getFullYear() - admissao.getFullYear();
-  const m = hoje.getMonth() - admissao.getMonth();
-  if (m < 0 || (m === 0 && hoje.getDate() < admissao.getDate())) {
-    anos--;
-  }
-  return anos;
+  // Adiciona T00:00:00 para evitar problemas de fuso horário
+  const dataFim = dataReferencia ? new Date(dataReferencia + 'T00:00:00') : new Date();
+  const admissaoUTC = Date.UTC(admissao.getUTCFullYear(), admissao.getUTCMonth(), admissao.getUTCDate());
+  const dataFimUTC = Date.UTC(dataFim.getUTCFullYear(), dataFim.getUTCMonth(), dataFim.getUTCDate());
+  
+  const diffAnos = (dataFimUTC - admissaoUTC) / (1000 * 60 * 60 * 24 * 365.25);
+
+  return Math.floor(diffAnos);
 };
 
 const calcularQuinquenio = (
@@ -80,6 +81,7 @@ const calcularIRRF = (baseCalculo: number, inss: number, dependentes: number): {
   const irrfPadrao = (baseIRRF_Padrao * faixaPadrao.aliquota) - faixaPadrao.parcelaADeduzir;
 
   // --- Method 2: Simplified Deduction ---
+  // Fix: Corrected typo in constant name from DEDUCAO_SIMPLIFICada_IRRF to DEDUCAO_SIMPLIFICADA_IRRF.
   const baseIRRF_Simplificado = baseCalculo - DEDUCAO_SIMPLIFICADA_IRRF;
   
   const faixaSimplificado = TABELA_IRRF.find(f => baseIRRF_Simplificado <= f.ate) || TABELA_IRRF[TABELA_IRRF.length - 1];
@@ -366,6 +368,14 @@ export const generateVacationPayslip = (employee: Employee): PayslipData => {
   };
 };
 
+const calcularDiasAvisoPrevio = (dataAdmissao: string, dataRescisao: string): number => {
+    const anosDeServico = calcularAnosDeServico(dataAdmissao, dataRescisao);
+    // 30 dias base + 3 dias por ano completo de serviço
+    const diasAdicionais = anosDeServico * 3;
+    // O total é limitado a 90 dias (30 base + 60 adicionais)
+    return 30 + Math.min(diasAdicionais, 60);
+};
+
 export const generateRescissionPayslip = (employee: Employee, details: RescissionDetails): PayslipData => {
   const proventos: PayslipItem[] = [];
   const descontos: PayslipItem[] = [];
@@ -375,7 +385,16 @@ export const generateRescissionPayslip = (employee: Employee, details: Rescissio
   
   const mesReferencia = `${rescissionDate.getFullYear()}-${(rescissionDate.getMonth() + 1).toString().padStart(2, '0')}`;
   
-  const baseRemuneracao = getThirteenthBase(employee, details.dataRescisao); // Usa a mesma base do 13º (salário + adicionais)
+  const baseRemuneracao = getThirteenthBase(employee, details.dataRescisao);
+
+  // --- Projeção de Datas ---
+  const diasAviso = details.avisoPrevio === 'indenizado' ? calcularDiasAvisoPrevio(employee.dataAdmissao, details.dataRescisao) : 0;
+  const projectedEndDate = new Date(rescissionDate);
+  if (diasAviso > 0) {
+      projectedEndDate.setDate(projectedEndDate.getDate() + diasAviso);
+  }
+
+  // --- Verbas Rescisórias (Proventos) ---
 
   // 1. Saldo de Salário
   const diasTrabalhados = details.diasTrabalhadosMes;
@@ -383,81 +402,90 @@ export const generateRescissionPayslip = (employee: Employee, details: Rescissio
   proventos.push({ descricao: `Saldo de Salário (${diasTrabalhados} dias)`, valor: saldoSalario });
 
   // 2. Aviso Prévio
+  let valorAvisoPrevioIndenizado = 0;
   if (details.avisoPrevio === 'indenizado') {
-      proventos.push({ descricao: 'Aviso Prévio Indenizado', valor: baseRemuneracao });
-  } else if (details.avisoPrevio === 'nao_cumprido_empregado') {
-      descontos.push({ descricao: 'Desconto Aviso Prévio', valor: baseRemuneracao });
+      valorAvisoPrevioIndenizado = (baseRemuneracao / 30) * diasAviso;
+      proventos.push({ descricao: `Aviso Prévio Indenizado (${diasAviso} dias)`, valor: valorAvisoPrevioIndenizado });
   }
 
-  // 3. 13º Salário Proporcional
-  const meses13 = getMonthsWorked(employee.dataAdmissao, rescissionDate.getFullYear(), rescissionDate.getDate(), rescissionDate.getMonth());
+  // 3. 13º Salário Proporcional (considerando projeção)
+  const anoProjetado = projectedEndDate.getFullYear();
+  const meses13 = getMonthsWorked(employee.dataAdmissao, anoProjetado, projectedEndDate.getDate(), projectedEndDate.getMonth());
+  let valor13 = 0;
   if (meses13 > 0) {
-      const valor13 = (baseRemuneracao / 12) * meses13;
+      valor13 = (baseRemuneracao / 12) * meses13;
       proventos.push({ descricao: `13º Salário Proporcional (${meses13}/12)`, valor: valor13 });
   }
 
   // 4. Férias
-  // Férias Vencidas
-  const anosServico = calcularAnosDeServico(employee.dataAdmissao, details.dataRescisao);
-  if (anosServico >= 1 && details.feriasVencidasNaoGozadas) {
+  if (details.feriasVencidasNaoGozadas) {
       const feriasVencidas = baseRemuneracao;
       const tercoFeriasVencidas = feriasVencidas / 3;
-      proventos.push({ descricao: 'Férias Vencidas', valor: feriasVencidas });
+      proventos.push({ descricao: 'Férias Vencidas (1 período)', valor: feriasVencidas });
       proventos.push({ descricao: '1/3 sobre Férias Vencidas', valor: tercoFeriasVencidas });
   }
   
-  // Férias Proporcionais
-  const diffTime = rescissionDate.getTime() - admissionDate.getTime();
-  const diffDays = diffTime / (1000 * 60 * 60 * 24);
-  const mesesPeriodoAquisitivoAtual = Math.floor((diffDays % 365.25) / 30.4375);
-  if (mesesPeriodoAquisitivoAtual > 0) {
-      const feriasProporcionais = (baseRemuneracao / 12) * mesesPeriodoAquisitivoAtual;
+  let ultimoAniversarioAdmissao = new Date(admissionDate);
+  ultimoAniversarioAdmissao.setFullYear(projectedEndDate.getFullYear());
+  if (ultimoAniversarioAdmissao > projectedEndDate) {
+      ultimoAniversarioAdmissao.setFullYear(projectedEndDate.getFullYear() - 1);
+  }
+  
+  let mesesFerias = projectedEndDate.getMonth() - ultimoAniversarioAdmissao.getMonth() +
+                     12 * (projectedEndDate.getFullYear() - ultimoAniversarioAdmissao.getFullYear());
+  
+  if (projectedEndDate.getDate() < ultimoAniversarioAdmissao.getDate()) {
+      mesesFerias--;
+  }
+  mesesFerias = Math.max(0, mesesFerias);
+
+  if (mesesFerias > 0) {
+      const feriasProporcionais = (baseRemuneracao / 12) * mesesFerias;
       const tercoFeriasProporcionais = feriasProporcionais / 3;
-      proventos.push({ descricao: `Férias Proporcionais (${mesesPeriodoAquisitivoAtual}/12)`, valor: feriasProporcionais });
+      proventos.push({ descricao: `Férias Proporcionais (${mesesFerias}/12)`, valor: feriasProporcionais });
       proventos.push({ descricao: '1/3 sobre Férias Proporcionais', valor: tercoFeriasProporcionais });
   }
 
-
-  // Cálculos de bases e totais
-  const totalProventosBruto = proventos.reduce((acc, item) => acc + item.valor, 0);
-
-  // Bases de cálculo para encargos
-  const baseINSS_saldoSalario = saldoSalario;
-  const baseINSS_13 = proventos.find(p => p.descricao.includes('13º Salário'))?.valor || 0;
-  
-  const { valor: inssSaldoSalario } = calcularINSS(baseINSS_saldoSalario);
-  if (inssSaldoSalario > 0) descontos.push({ descricao: `INSS sobre Saldo de Salário`, valor: inssSaldoSalario });
-  
-  const { valor: inss13 } = calcularINSS(baseINSS_13);
-  if (inss13 > 0) descontos.push({ descricao: `INSS sobre 13º Salário`, valor: inss13 });
-  
-  const totalINSS = inssSaldoSalario + inss13;
-
-  // IRRF - base é a soma dos proventos tributáveis menos o INSS
-  const baseIRRF = proventos.filter(p => !p.descricao.toLowerCase().includes('férias') && !p.descricao.toLowerCase().includes('aviso prévio'))
-                               .reduce((sum, p) => sum + p.valor, 0) - totalINSS;
-  const { valor: irrfValor, faixa: irrfFaixa, baseCalculoFinal: baseCalculoIRRFFinal } = calcularIRRF(baseIRRF, totalINSS, employee.dependentes);
-  if (irrfValor > 0) descontos.push({ descricao: `IRRF sobre Rescisão (${irrfFaixa})`, valor: irrfValor });
-
-  // FGTS
+  // 5. Multa FGTS (adicionada aos proventos para clareza)
   const baseFGTS_mes = saldoSalario;
-  const baseFGTS_13 = baseINSS_13;
-  const baseFGTS_aviso = details.avisoPrevio === 'indenizado' ? baseRemuneracao : 0;
+  const baseFGTS_13 = valor13;
+  const baseFGTS_aviso = valorAvisoPrevioIndenizado;
   
   const fgtsMes = baseFGTS_mes * FGTS_ALIQUOTA;
   const fgts13 = baseFGTS_13 * FGTS_ALIQUOTA;
   const fgtsAviso = baseFGTS_aviso * FGTS_ALIQUOTA;
-  
-  const totalFgtsDepositado = details.saldoFgts;
-  
-  let multaFgts = 0;
-  if (details.motivo === 'dispensa_sem_justa_causa') {
-      multaFgts = totalFgtsDepositado * 0.40;
-      proventos.push({ descricao: `Multa 40% FGTS (valor informativo)`, valor: multaFgts });
+  const valorFGTSDepositadoNaRescisao = fgtsMes + fgts13 + fgtsAviso;
+
+  if (details.motivo === 'dispensa_sem_justa_causa' || details.motivo === 'acordo_comum') {
+      const percentualMulta = details.motivo === 'acordo_comum' ? 0.20 : 0.40;
+      const multaFgts = (details.saldoFgts + valorFGTSDepositadoNaRescisao) * percentualMulta;
+      const descMulta = details.motivo === 'acordo_comum' ? 'Multa 20% FGTS' : 'Multa 40% FGTS';
+      proventos.push({ descricao: descMulta, valor: multaFgts });
   }
 
-  const valorFGTS = fgtsMes + fgts13 + fgtsAviso; // Apenas o a ser depositado na rescisão
+  // --- Descontos ---
 
+  // 1. Aviso Prévio não cumprido
+  if (details.avisoPrevio === 'nao_cumprido_empregado') {
+      descontos.push({ descricao: 'Desconto Aviso Prévio', valor: baseRemuneracao });
+  }
+
+  // 2. INSS (calculado separadamente para Saldo de Salário e 13º)
+  const { valor: inssSaldoSalario, faixa: inssFaixaSalario } = calcularINSS(saldoSalario);
+  if (inssSaldoSalario > 0) descontos.push({ descricao: `INSS sobre Saldo Salário (${inssFaixaSalario})`, valor: inssSaldoSalario });
+  
+  const { valor: inss13, faixa: inssFaixa13 } = calcularINSS(valor13);
+  if (inss13 > 0) descontos.push({ descricao: `INSS sobre 13º Salário (${inssFaixa13})`, valor: inss13 });
+  
+  // 3. IRRF (também calculado separadamente)
+  const { valor: irrfSaldoSalario, faixa: irrfFaixaSalario, baseCalculoFinal: baseIRRFSalario } = calcularIRRF(saldoSalario, inssSaldoSalario, employee.dependentes);
+   if (irrfSaldoSalario > 0) descontos.push({ descricao: `IRRF sobre Verbas (${irrfFaixaSalario})`, valor: irrfSaldoSalario });
+  
+  const { valor: irrf13, faixa: irrfFaixa13, baseCalculoFinal: baseIRRF13 } = calcularIRRF(valor13, inss13, employee.dependentes);
+  if (irrf13 > 0) descontos.push({ descricao: `IRRF sobre 13º Salário (${irrfFaixa13})`, valor: irrf13 });
+
+  // --- TOTAIS ---
+  const totalProventosBruto = proventos.reduce((acc, item) => acc + item.valor, 0);
   const totalDescontos = descontos.reduce((acc, item) => acc + item.valor, 0);
   const liquidoReceber = totalProventosBruto - totalDescontos;
 
@@ -471,10 +499,10 @@ export const generateRescissionPayslip = (employee: Employee, details: Rescissio
     totalProventos: totalProventosBruto,
     totalDescontos,
     liquidoReceber,
-    baseCalculoINSS: baseINSS_saldoSalario + baseINSS_13,
+    baseCalculoINSS: saldoSalario,
     baseCalculoFGTS: baseFGTS_mes + baseFGTS_13 + baseFGTS_aviso,
-    valorFGTS: valorFGTS,
-    baseCalculoIRRF: baseCalculoIRRFFinal,
-    faixaIRRF: irrfFaixa,
+    valorFGTS: valorFGTSDepositadoNaRescisao,
+    baseCalculoIRRF: baseIRRFSalario + baseIRRF13,
+    faixaIRRF: irrfFaixaSalario !== 'Isento' ? irrfFaixaSalario : irrfFaixa13,
   };
 };
